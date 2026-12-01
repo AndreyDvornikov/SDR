@@ -21,6 +21,7 @@ DashboardUI::DashboardUI(SDRController& controller)
     SDRConfig cfg = controller_.get_config();
 
     std::strncpy(custom_pcm_path_, "pcms/rxdata.pcm", sizeof(custom_pcm_path_) - 1);
+    std::strncpy(record_pcm_path_, "pcms/capture.pcm", sizeof(record_pcm_path_) - 1);
     std::strncpy(tx_payload_buffer_, cfg.tx_payload.c_str(), sizeof(tx_payload_buffer_) - 1);
 
     persist_rx_i_.reserve(8192);
@@ -29,7 +30,14 @@ DashboardUI::DashboardUI(SDRController& controller)
 
 void DashboardUI::update_persistence() {
     std::vector<float> rx_i, rx_q;
-    controller_.get_rx_constellation(rx_i, rx_q, 512);
+    if (controller_.get_source() == SignalSource::PCMFile && !controller_.get_pcm_player().is_playing()) {
+        controller_.get_rx_constellation(rx_i, rx_q, 512);
+        persist_rx_i_ = std::move(rx_i);
+        persist_rx_q_ = std::move(rx_q);
+        return;
+    }
+
+    controller_.get_new_rx_symbols(rx_i, rx_q, 512);
 
     if (!rx_i.empty()) {
         persist_rx_i_.insert(persist_rx_i_.end(), rx_i.begin(), rx_i.end());
@@ -88,6 +96,9 @@ void DashboardUI::render() {
         case DashboardTab::SdrControlsAndSettings:
             render_tab_sdr_controls();
             break;
+        case DashboardTab::SymbolSync:
+            render_tab_symbol_sync();
+            break;
     }
 
     ImGui::EndChild();
@@ -113,10 +124,11 @@ void DashboardUI::render_top_bar() {
     const char* label2 = (win_w > 1150.0f) ? " Сравнение TX/RX " : " TX / RX ";
     const char* label3 = (win_w > 1150.0f) ? " Спектр & Водопад " : " Спектр ";
     const char* label4 = (win_w > 1150.0f) ? " Настройки SDR " : " Настройки ";
+    const char* label5 = (win_w > 1150.0f) ? " Символьная синхра " : " Синхра ";
 
     ImGui::SameLine();
     float avail = ImGui::GetContentRegionAvail().x;
-    float tab_bar_width = (win_w > 1150.0f) ? 620.0f : 460.0f;
+    float tab_bar_width = (win_w > 1150.0f) ? 790.0f : 560.0f;
     if (avail > tab_bar_width) {
         ImGui::SameLine(win_w - tab_bar_width - 16.0f);
     }
@@ -145,6 +157,7 @@ void DashboardUI::render_top_bar() {
     nav_tab(label2, DashboardTab::TxRxCompare);
     nav_tab(label3, DashboardTab::SpectrumAndWaterfall);
     nav_tab(label4, DashboardTab::SdrControlsAndSettings);
+    nav_tab(label5, DashboardTab::SymbolSync);
 }
 
 void DashboardUI::render_playback_deck() {
@@ -304,6 +317,34 @@ void DashboardUI::render_playback_deck() {
 
         ImGui::SameLine(0, 10.0f);
 
+        auto mode_btn = [&](const char* label, SDRMode mode) {
+            bool active = (cfg.sdr_mode == mode);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, (mode == SDRMode::Idle) ? ThemeColors::RedAlert : ThemeColors::PrimaryAccent);
+                ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextPrimary);
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+                ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextSecondary);
+            }
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+            if (ImGui::Button(label, ImVec2(0, 28.0f))) {
+                controller_.set_sdr_mode(mode);
+                if (mode != SDRMode::Idle && !running) {
+                    controller_.start();
+                }
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+            ImGui::SameLine(0, 4.0f);
+        };
+
+        mode_btn("FullDuplex", SDRMode::FullDuplex);
+        mode_btn("TX", SDRMode::TxOnly);
+        mode_btn("RX", SDRMode::RxOnly);
+        mode_btn("Off", SDRMode::Idle);
+
+        ImGui::SameLine(0, 8.0f);
+
         // Кнопка переключения Loopback прямо в деке
         bool lb = cfg.loopback;
         if (lb) {
@@ -320,10 +361,31 @@ void DashboardUI::render_playback_deck() {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(2);
 
+        ImGui::SameLine(0, 8.0f);
+
+        bool rec = controller_.is_pcm_recording();
+        if (rec) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::RedAlert);
+            ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextPrimary);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+            ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextSecondary);
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+        if (ImGui::Button(rec ? " STOP REC " : " REC PCM ", ImVec2(0, 28.0f))) {
+            if (rec) {
+                controller_.stop_pcm_recording();
+            } else {
+                controller_.start_pcm_recording(record_pcm_path_);
+            }
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+
         ImGui::SameLine(0, 12.0f);
         ImGui::TextColored(ThemeColors::TextSecondary,
-                           "Несущая: %.0f МГц  |  TX: %.0f дБ  |  RX: %.0f дБ  |  1.0 MSps",
-                           cfg.frequency / 1e6, cfg.tx_gain, cfg.rx_gain);
+                           "TX %.0f | RX %.0f МГц | TX %.0f | RX %.0f дБ",
+                           cfg.tx_frequency / 1e6, cfg.rx_frequency / 1e6, cfg.tx_gain, cfg.rx_gain);
 
         if (std::strlen(metrics.last_error) > 0) {
             ImGui::SameLine(0, 12.0f);
@@ -417,22 +479,41 @@ void DashboardUI::render_tab_channel_iq() {
 
     bool cfg_changed = false;
 
-    // Выбор несущей частоты: строго 800 МГц или 850 МГц из Лаб. 8
     ImGui::TextColored(ThemeColors::TextPrimary, "Несущая частота:");
-    auto freq_btn = [&](const char* label, double f) {
-        bool active = (std::abs(cfg.frequency - f) < 1e5);
+    auto tx_freq_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.tx_frequency - f) < 1e5);
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::PrimaryAccent);
         else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
-        if (ImGui::Button(label, ImVec2(100.0f, 28.0f))) {
-            cfg.frequency = f;
+        if (ImGui::Button(label, ImVec2(84.0f, 26.0f))) {
+            cfg.tx_frequency = f;
+            if (cfg.loopback) cfg.rx_frequency = f;
             cfg_changed = true;
         }
         ImGui::PopStyleColor();
-        ImGui::SameLine(0, 8.0f);
+        ImGui::SameLine(0, 6.0f);
     };
+    ImGui::TextColored(ThemeColors::TextSecondary, "TX:");
+    ImGui::SameLine(0, 8.0f);
+    tx_freq_btn("800 МГц##TXC", 800e6);
+    tx_freq_btn("850 МГц##TXC", 850e6);
+    ImGui::NewLine();
 
-    freq_btn(" 800 МГц ", 800e6);
-    freq_btn(" 850 МГц ", 850e6);
+    auto rx_freq_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.rx_frequency - f) < 1e5);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::CyanContrast);
+        else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+        if (ImGui::Button(label, ImVec2(84.0f, 26.0f))) {
+            cfg.rx_frequency = f;
+            if (cfg.loopback) cfg.tx_frequency = f;
+            cfg_changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, 6.0f);
+    };
+    ImGui::TextColored(ThemeColors::TextSecondary, "RX:");
+    ImGui::SameLine(0, 8.0f);
+    rx_freq_btn("800 МГц##RXC", 800e6);
+    rx_freq_btn("850 МГц##RXC", 850e6);
     ImGui::NewLine();
 
     ImGui::Spacing();
@@ -463,11 +544,46 @@ void DashboardUI::render_tab_channel_iq() {
     ImGui::Separator();
     ImGui::Spacing();
 
+    bool is_playing_now = !(controller_.get_source() == SignalSource::PCMFile && !controller_.get_pcm_player().is_playing());
+    ImGui::TextColored(ThemeColors::TextPrimary, "Символьная синхронизация:");
+    if (ImGui::Checkbox("АВТО ГАРДНЕР", &cfg.auto_symbol_sync)) {
+        cfg_changed = true;
+        if (is_playing_now) {
+            persist_rx_i_.clear();
+            persist_rx_q_.clear();
+        }
+    }
+    std::vector<float> s_curve;
+    size_t best_tau = 5;
+    std::vector<std::vector<float>> dummy_i, dummy_q;
+    controller_.get_sync_data(s_curve, best_tau, dummy_i, dummy_q);
+    if (cfg.auto_symbol_sync) {
+        ImGui::TextColored(ThemeColors::SuccessGreen, "Оптимальное tau: %zu", best_tau);
+    } else {
+        int strobe_val = static_cast<int>(cfg.strobe_phase);
+        if (ImGui::SliderInt("Фаза (tau)", &strobe_val, 0, 9)) {
+            cfg.strobe_phase = static_cast<size_t>(strobe_val);
+            cfg_changed = true;
+            if (is_playing_now) {
+                persist_rx_i_.clear();
+                persist_rx_q_.clear();
+            }
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     // Компенсатор частотного сдвига CFO
     ImGui::TextColored(ThemeColors::TextPrimary, "Сдвиг гетеродина (CFO):");
     if (draw_glow_slider("CFO (Гц)", &cfg.rx_cfo_hz, -2500.0f, 2500.0f, "%.1f Гц", ThemeColors::PrimaryAccent)) {
         cfg.rx_cfo_correction = (std::abs(cfg.rx_cfo_hz) > 0.1f);
         cfg_changed = true;
+        if (is_playing_now) {
+            persist_rx_i_.clear();
+            persist_rx_q_.clear();
+        }
     }
 
     // Точный пресет Лаб. 8 (-1696.25 Гц)
@@ -475,6 +591,7 @@ void DashboardUI::render_tab_channel_iq() {
         cfg.rx_cfo_hz = -1696.25f;
         cfg.rx_cfo_correction = true;
         cfg_changed = true;
+        controller_.clear_buffers();
         persist_rx_i_.clear();
         persist_rx_q_.clear();
     }
@@ -482,6 +599,9 @@ void DashboardUI::render_tab_channel_iq() {
         cfg.rx_cfo_hz = 0.0f;
         cfg.rx_cfo_correction = false;
         cfg_changed = true;
+        controller_.clear_buffers();
+        persist_rx_i_.clear();
+        persist_rx_q_.clear();
     }
 
     ImGui::Spacing();
@@ -657,22 +777,41 @@ void DashboardUI::render_tab_sdr_controls() {
 
     render_card_header("РАДИОЧАСТОТНЫЙ ТРАКТ", "Несущие частоты, усиление и loopback");
 
-    // Выбор несущей частоты: строго 800 и 850 МГц
-    ImGui::TextColored(ThemeColors::TextPrimary, "Несущая частота (FREQUENCIES_HZ):");
-    auto f_btn = [&](const char* label, double f) {
-        bool active = (std::abs(cfg.frequency - f) < 1e5);
+    ImGui::TextColored(ThemeColors::TextPrimary, "Несущие частоты (FREQUENCIES_HZ):");
+    auto f_tx_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.tx_frequency - f) < 1e5);
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::PrimaryAccent);
         else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
-        if (ImGui::Button(label, ImVec2(100.0f, 28.0f))) {
-            cfg.frequency = f;
+        if (ImGui::Button(label, ImVec2(92.0f, 28.0f))) {
+            cfg.tx_frequency = f;
+            if (cfg.loopback) cfg.rx_frequency = f;
             cfg_changed = true;
         }
         ImGui::PopStyleColor();
         ImGui::SameLine(0, 8.0f);
     };
+    ImGui::TextColored(ThemeColors::TextSecondary, "TX:");
+    ImGui::SameLine(0, 8.0f);
+    f_tx_btn("800 МГц##TXS", 800e6);
+    f_tx_btn("850 МГц##TXS", 850e6);
+    ImGui::NewLine();
 
-    f_btn(" 800 МГц ", 800e6);
-    f_btn(" 850 МГц ", 850e6);
+    auto f_rx_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.rx_frequency - f) < 1e5);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::CyanContrast);
+        else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+        if (ImGui::Button(label, ImVec2(92.0f, 28.0f))) {
+            cfg.rx_frequency = f;
+            if (cfg.loopback) cfg.tx_frequency = f;
+            cfg_changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, 8.0f);
+    };
+    ImGui::TextColored(ThemeColors::TextSecondary, "RX:");
+    ImGui::SameLine(0, 8.0f);
+    f_rx_btn("800 МГц##RXS", 800e6);
+    f_rx_btn("850 МГц##RXS", 850e6);
     ImGui::NewLine();
 
     ImGui::Spacing();
@@ -688,6 +827,28 @@ void DashboardUI::render_tab_sdr_controls() {
     ImGui::Spacing();
 
     // Loopback
+    ImGui::TextColored(ThemeColors::TextPrimary, "Режим тракта (TX / RX):");
+    auto rf_mode_btn = [&](const char* label, SDRMode mode) {
+        bool active = (cfg.sdr_mode == mode);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, (mode == SDRMode::Idle) ? ThemeColors::RedAlert : ThemeColors::PrimaryAccent);
+        else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+        if (ImGui::Button(label, ImVec2(78.0f, 28.0f))) {
+            cfg.sdr_mode = mode;
+            cfg_changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, 6.0f);
+    };
+    rf_mode_btn("FullDuplex", SDRMode::FullDuplex);
+    rf_mode_btn("TX", SDRMode::TxOnly);
+    rf_mode_btn("RX", SDRMode::RxOnly);
+    rf_mode_btn("Off", SDRMode::Idle);
+    ImGui::NewLine();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     ImGui::TextColored(ThemeColors::TextPrimary, "Аппаратный цифровой Loopback:");
     if (ImGui::Checkbox("ВКЛЮЧИТЬ LOOPBACK", &cfg.loopback)) {
         cfg_changed = true;
@@ -833,6 +994,29 @@ void DashboardUI::render_tab_sdr_controls() {
     ImGui::Separator();
     ImGui::Spacing();
 
+    ImGui::TextColored(ThemeColors::TextPrimary, "Запись отсчётов RX в PCM файл:");
+    ImGui::InputText("##RecordPCMInput", record_pcm_path_, sizeof(record_pcm_path_));
+    bool is_rec = controller_.is_pcm_recording();
+    if (is_rec) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::RedAlert);
+        if (ImGui::Button(" Остановить запись PCM ", ImVec2(ImGui::GetContentRegionAvail().x, 32.0f))) {
+            controller_.stop_pcm_recording();
+        }
+        ImGui::PopStyleColor();
+        uint64_t rec_cnt = controller_.get_recorded_samples_count();
+        double rec_mb = (rec_cnt * 4.0) / (1024.0 * 1024.0);
+        ImGui::TextColored(ThemeColors::AmberBadge, "Запись: %llu сэмплов (%.2f МБ)",
+                           static_cast<unsigned long long>(rec_cnt), rec_mb);
+    } else {
+        if (orange_button(" Начать запись PCM ", ImVec2(ImGui::GetContentRegionAvail().x, 32.0f))) {
+            controller_.start_pcm_recording(record_pcm_path_);
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     ImGui::TextColored(ThemeColors::TextPrimary, "Сброс рабочих буферов:");
     if (ImGui::Button(" Очистить буферы и сбросить спектр ", ImVec2(ImGui::GetContentRegionAvail().x, 34.0f))) {
         controller_.clear_buffers();
@@ -846,6 +1030,108 @@ void DashboardUI::render_tab_sdr_controls() {
 
     if (cfg_changed) {
         controller_.set_config(cfg);
+    }
+}
+
+void DashboardUI::render_tab_symbol_sync() {
+    SDRConfig cfg = controller_.get_config();
+    bool cfg_changed = false;
+
+    std::vector<float> s_curve;
+    size_t best_tau = 5;
+    std::vector<std::vector<float>> tau_i;
+    std::vector<std::vector<float>> tau_q;
+    controller_.get_sync_data(s_curve, best_tau, tau_i, tau_q);
+
+    float full_w = ImGui::GetContentRegionAvail().x;
+    float full_h = ImGui::GetContentRegionAvail().y;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ThemeColors::CardBg);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
+    ImGui::BeginChild("SyncHeaderBar", ImVec2(full_w, 48.0f), true);
+
+    if (ImGui::Checkbox("Автосинхронизация (Гарднер)", &cfg.auto_symbol_sync)) {
+        cfg_changed = true;
+    }
+
+    ImGui::SameLine(0, 20.0f);
+    if (cfg.auto_symbol_sync) {
+        ImGui::BeginDisabled();
+    }
+    int strobe_val = static_cast<int>(cfg.strobe_phase);
+    ImGui::PushItemWidth(180.0f);
+    if (ImGui::SliderInt("Фаза строба (tau)", &strobe_val, 0, 9)) {
+        cfg.strobe_phase = static_cast<size_t>(strobe_val);
+        cfg_changed = true;
+    }
+    ImGui::PopItemWidth();
+    if (cfg.auto_symbol_sync) {
+        ImGui::EndDisabled();
+    }
+
+    ImGui::SameLine(0, 24.0f);
+    ImGui::TextColored(ThemeColors::SuccessGreen, "Оптимальное tau: %zu", best_tau);
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+
+    if (cfg_changed) {
+        controller_.set_config(cfg);
+    }
+
+    ImGui::Spacing();
+
+    float grid_h = full_h - 58.0f;
+    float card_w = (full_w - 40.0f) / 5.0f;
+    float card_h = (grid_h - 10.0f) / 2.0f;
+    auto ref = dsp::get_reference_constellation(cfg.modulation);
+
+    for (size_t tau = 0; tau < 10; ++tau) {
+        bool is_best = (tau == best_tau);
+        bool is_manual = (!cfg.auto_symbol_sync && tau == (cfg.strobe_phase % 10));
+        bool has_border = is_best || is_manual;
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ThemeColors::CardBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
+        if (has_border) {
+            ImGui::PushStyleColor(ImGuiCol_Border, is_best ? ThemeColors::SuccessGreen : ThemeColors::BorderActive);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.5f);
+        }
+
+        char card_id[32];
+        std::snprintf(card_id, sizeof(card_id), "TauCard_%zu", tau);
+        ImGui::BeginChild(card_id, ImVec2(card_w, card_h), true);
+
+        ImVec4 title_col = is_best ? ThemeColors::SuccessGreen : (is_manual ? ThemeColors::PrimaryAccent : ThemeColors::TextPrimary);
+        ImGui::TextColored(title_col, "tau = %zu", tau);
+        if (tau < s_curve.size()) {
+            ImGui::SameLine();
+            ImGui::TextColored(ThemeColors::TextSecondary, "|  e = %.3f", s_curve[tau]);
+        }
+
+        float avail_w = ImGui::GetContentRegionAvail().x;
+        float avail_h = ImGui::GetContentRegionAvail().y;
+        float scope_dim = std::min(avail_w, avail_h);
+
+        char plot_id[32];
+        std::snprintf(plot_id, sizeof(plot_id), "TauScope_%zu", tau);
+        const std::vector<float>& vec_i = (tau < tau_i.size()) ? tau_i[tau] : std::vector<float>{};
+        const std::vector<float>& vec_q = (tau < tau_q.size()) ? tau_q[tau] : std::vector<float>{};
+        draw_radar_constellation(plot_id, vec_i, vec_q, ref, ImVec2(scope_dim, scope_dim));
+
+        ImGui::EndChild();
+
+        if (has_border) {
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        if (tau % 5 != 4) {
+            ImGui::SameLine(0, 10.0f);
+        }
     }
 }
 

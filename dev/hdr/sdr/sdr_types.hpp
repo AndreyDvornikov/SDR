@@ -24,7 +24,8 @@ struct SDRConfig {
     SDRMode sdr_mode = SDRMode::FullDuplex;
 
     // Несущая частота: строго 800 МГц или 850 МГц (как в FREQUENCIES_HZ из main.cpp)
-    double frequency = 800e6;
+    double tx_frequency = 800e6;
+    double rx_frequency = 850e6;
 
     // Аппаратный цифровой loopback (шлейф: 0 = выкл, 1 = вкл)
     bool loopback = false;
@@ -45,6 +46,8 @@ struct SDRConfig {
     bool rx_matched_filter = true;  // Согласованный фильтр (прямоугольная свёртка)
     bool rx_cfo_correction = true;  // Компенсатор вращения частоты (CFO)
     float rx_cfo_hz = -1696.25f;    // Сдвиг гетеродина Pluto (-1696.25 Гц)
+    bool auto_symbol_sync = true;
+    size_t strobe_phase = 5;
 };
 
 struct SDRMetrics {
