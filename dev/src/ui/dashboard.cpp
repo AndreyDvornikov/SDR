@@ -21,6 +21,7 @@ DashboardUI::DashboardUI(SDRController& controller)
     SDRConfig cfg = controller_.get_config();
 
     std::strncpy(custom_pcm_path_, "pcms/rxdata.pcm", sizeof(custom_pcm_path_) - 1);
+    std::strncpy(record_pcm_path_, "pcms/capture.pcm", sizeof(record_pcm_path_) - 1);
     std::strncpy(tx_payload_buffer_, cfg.tx_payload.c_str(), sizeof(tx_payload_buffer_) - 1);
 
     persist_rx_i_.reserve(8192);
@@ -316,6 +317,34 @@ void DashboardUI::render_playback_deck() {
 
         ImGui::SameLine(0, 10.0f);
 
+        auto mode_btn = [&](const char* label, SDRMode mode) {
+            bool active = (cfg.sdr_mode == mode);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, (mode == SDRMode::Idle) ? ThemeColors::RedAlert : ThemeColors::PrimaryAccent);
+                ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextPrimary);
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+                ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextSecondary);
+            }
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+            if (ImGui::Button(label, ImVec2(0, 28.0f))) {
+                controller_.set_sdr_mode(mode);
+                if (mode != SDRMode::Idle && !running) {
+                    controller_.start();
+                }
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+            ImGui::SameLine(0, 4.0f);
+        };
+
+        mode_btn("FullDuplex", SDRMode::FullDuplex);
+        mode_btn("TX", SDRMode::TxOnly);
+        mode_btn("RX", SDRMode::RxOnly);
+        mode_btn("Off", SDRMode::Idle);
+
+        ImGui::SameLine(0, 8.0f);
+
         // Кнопка переключения Loopback прямо в деке
         bool lb = cfg.loopback;
         if (lb) {
@@ -332,10 +361,31 @@ void DashboardUI::render_playback_deck() {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(2);
 
+        ImGui::SameLine(0, 8.0f);
+
+        bool rec = controller_.is_pcm_recording();
+        if (rec) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::RedAlert);
+            ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextPrimary);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+            ImGui::PushStyleColor(ImGuiCol_Text, ThemeColors::TextSecondary);
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+        if (ImGui::Button(rec ? " STOP REC " : " REC PCM ", ImVec2(0, 28.0f))) {
+            if (rec) {
+                controller_.stop_pcm_recording();
+            } else {
+                controller_.start_pcm_recording(record_pcm_path_);
+            }
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+
         ImGui::SameLine(0, 12.0f);
         ImGui::TextColored(ThemeColors::TextSecondary,
-                           "Несущая: %.0f МГц  |  TX: %.0f дБ  |  RX: %.0f дБ  |  1.0 MSps",
-                           cfg.frequency / 1e6, cfg.tx_gain, cfg.rx_gain);
+                           "TX %.0f | RX %.0f МГц | TX %.0f | RX %.0f дБ",
+                           cfg.tx_frequency / 1e6, cfg.rx_frequency / 1e6, cfg.tx_gain, cfg.rx_gain);
 
         if (std::strlen(metrics.last_error) > 0) {
             ImGui::SameLine(0, 12.0f);
@@ -429,22 +479,41 @@ void DashboardUI::render_tab_channel_iq() {
 
     bool cfg_changed = false;
 
-    // Выбор несущей частоты: строго 800 МГц или 850 МГц из Лаб. 8
     ImGui::TextColored(ThemeColors::TextPrimary, "Несущая частота:");
-    auto freq_btn = [&](const char* label, double f) {
-        bool active = (std::abs(cfg.frequency - f) < 1e5);
+    auto tx_freq_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.tx_frequency - f) < 1e5);
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::PrimaryAccent);
         else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
-        if (ImGui::Button(label, ImVec2(100.0f, 28.0f))) {
-            cfg.frequency = f;
+        if (ImGui::Button(label, ImVec2(84.0f, 26.0f))) {
+            cfg.tx_frequency = f;
+            if (cfg.loopback) cfg.rx_frequency = f;
             cfg_changed = true;
         }
         ImGui::PopStyleColor();
-        ImGui::SameLine(0, 8.0f);
+        ImGui::SameLine(0, 6.0f);
     };
+    ImGui::TextColored(ThemeColors::TextSecondary, "TX:");
+    ImGui::SameLine(0, 8.0f);
+    tx_freq_btn("800 МГц##TXC", 800e6);
+    tx_freq_btn("850 МГц##TXC", 850e6);
+    ImGui::NewLine();
 
-    freq_btn(" 800 МГц ", 800e6);
-    freq_btn(" 850 МГц ", 850e6);
+    auto rx_freq_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.rx_frequency - f) < 1e5);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::CyanContrast);
+        else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+        if (ImGui::Button(label, ImVec2(84.0f, 26.0f))) {
+            cfg.rx_frequency = f;
+            if (cfg.loopback) cfg.tx_frequency = f;
+            cfg_changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, 6.0f);
+    };
+    ImGui::TextColored(ThemeColors::TextSecondary, "RX:");
+    ImGui::SameLine(0, 8.0f);
+    rx_freq_btn("800 МГц##RXC", 800e6);
+    rx_freq_btn("850 МГц##RXC", 850e6);
     ImGui::NewLine();
 
     ImGui::Spacing();
@@ -511,6 +580,10 @@ void DashboardUI::render_tab_channel_iq() {
     if (draw_glow_slider("CFO (Гц)", &cfg.rx_cfo_hz, -2500.0f, 2500.0f, "%.1f Гц", ThemeColors::PrimaryAccent)) {
         cfg.rx_cfo_correction = (std::abs(cfg.rx_cfo_hz) > 0.1f);
         cfg_changed = true;
+        if (is_playing_now) {
+            persist_rx_i_.clear();
+            persist_rx_q_.clear();
+        }
     }
 
     // Точный пресет Лаб. 8 (-1696.25 Гц)
@@ -704,22 +777,41 @@ void DashboardUI::render_tab_sdr_controls() {
 
     render_card_header("РАДИОЧАСТОТНЫЙ ТРАКТ", "Несущие частоты, усиление и loopback");
 
-    // Выбор несущей частоты: строго 800 и 850 МГц
-    ImGui::TextColored(ThemeColors::TextPrimary, "Несущая частота (FREQUENCIES_HZ):");
-    auto f_btn = [&](const char* label, double f) {
-        bool active = (std::abs(cfg.frequency - f) < 1e5);
+    ImGui::TextColored(ThemeColors::TextPrimary, "Несущие частоты (FREQUENCIES_HZ):");
+    auto f_tx_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.tx_frequency - f) < 1e5);
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::PrimaryAccent);
         else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
-        if (ImGui::Button(label, ImVec2(100.0f, 28.0f))) {
-            cfg.frequency = f;
+        if (ImGui::Button(label, ImVec2(92.0f, 28.0f))) {
+            cfg.tx_frequency = f;
+            if (cfg.loopback) cfg.rx_frequency = f;
             cfg_changed = true;
         }
         ImGui::PopStyleColor();
         ImGui::SameLine(0, 8.0f);
     };
+    ImGui::TextColored(ThemeColors::TextSecondary, "TX:");
+    ImGui::SameLine(0, 8.0f);
+    f_tx_btn("800 МГц##TXS", 800e6);
+    f_tx_btn("850 МГц##TXS", 850e6);
+    ImGui::NewLine();
 
-    f_btn(" 800 МГц ", 800e6);
-    f_btn(" 850 МГц ", 850e6);
+    auto f_rx_btn = [&](const char* label, double f) {
+        bool active = (std::abs(cfg.rx_frequency - f) < 1e5);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::CyanContrast);
+        else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+        if (ImGui::Button(label, ImVec2(92.0f, 28.0f))) {
+            cfg.rx_frequency = f;
+            if (cfg.loopback) cfg.tx_frequency = f;
+            cfg_changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, 8.0f);
+    };
+    ImGui::TextColored(ThemeColors::TextSecondary, "RX:");
+    ImGui::SameLine(0, 8.0f);
+    f_rx_btn("800 МГц##RXS", 800e6);
+    f_rx_btn("850 МГц##RXS", 850e6);
     ImGui::NewLine();
 
     ImGui::Spacing();
@@ -735,6 +827,28 @@ void DashboardUI::render_tab_sdr_controls() {
     ImGui::Spacing();
 
     // Loopback
+    ImGui::TextColored(ThemeColors::TextPrimary, "Режим тракта (TX / RX):");
+    auto rf_mode_btn = [&](const char* label, SDRMode mode) {
+        bool active = (cfg.sdr_mode == mode);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, (mode == SDRMode::Idle) ? ThemeColors::RedAlert : ThemeColors::PrimaryAccent);
+        else ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::ChipBg);
+        if (ImGui::Button(label, ImVec2(78.0f, 28.0f))) {
+            cfg.sdr_mode = mode;
+            cfg_changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, 6.0f);
+    };
+    rf_mode_btn("FullDuplex", SDRMode::FullDuplex);
+    rf_mode_btn("TX", SDRMode::TxOnly);
+    rf_mode_btn("RX", SDRMode::RxOnly);
+    rf_mode_btn("Off", SDRMode::Idle);
+    ImGui::NewLine();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     ImGui::TextColored(ThemeColors::TextPrimary, "Аппаратный цифровой Loopback:");
     if (ImGui::Checkbox("ВКЛЮЧИТЬ LOOPBACK", &cfg.loopback)) {
         cfg_changed = true;
@@ -875,6 +989,29 @@ void DashboardUI::render_tab_sdr_controls() {
     file_entry("rxdata.pcm", "pcms/rxdata.pcm", "Реальная запись эфира ADALM-Pluto (1.28M сэмплов, CFO ~ -1696 Гц)");
     file_entry("txdata.pcm", "pcms/txdata.pcm", "Полный передаваемый эталонный поток (210 МБ)");
     file_entry("backup rxdata", "pcms/backup_clean_20261110/rxdata.pcm", "Чистая резервная копия записи лаб. 8");
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    ImGui::TextColored(ThemeColors::TextPrimary, "Запись отсчётов RX в PCM файл:");
+    ImGui::InputText("##RecordPCMInput", record_pcm_path_, sizeof(record_pcm_path_));
+    bool is_rec = controller_.is_pcm_recording();
+    if (is_rec) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ThemeColors::RedAlert);
+        if (ImGui::Button(" Остановить запись PCM ", ImVec2(ImGui::GetContentRegionAvail().x, 32.0f))) {
+            controller_.stop_pcm_recording();
+        }
+        ImGui::PopStyleColor();
+        uint64_t rec_cnt = controller_.get_recorded_samples_count();
+        double rec_mb = (rec_cnt * 4.0) / (1024.0 * 1024.0);
+        ImGui::TextColored(ThemeColors::AmberBadge, "Запись: %llu сэмплов (%.2f МБ)",
+                           static_cast<unsigned long long>(rec_cnt), rec_mb);
+    } else {
+        if (orange_button(" Начать запись PCM ", ImVec2(ImGui::GetContentRegionAvail().x, 32.0f))) {
+            controller_.start_pcm_recording(record_pcm_path_);
+        }
+    }
 
     ImGui::Spacing();
     ImGui::Separator();

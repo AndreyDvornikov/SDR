@@ -38,6 +38,10 @@ private:
     size_t tx_mtu_{1024};
     size_t rx_mtu_{1024};
     float tx_amplitude_{2000.0f};
+    double last_tx_frequency_{-1.0};
+    double last_rx_frequency_{-1.0};
+    double last_tx_gain_{-999.0};
+    double last_rx_gain_{-999.0};
 
     std::vector<int16_t> tx_raw_buf_;
     std::vector<int16_t> rx_raw_buf_;

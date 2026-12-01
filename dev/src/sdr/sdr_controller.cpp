@@ -26,7 +26,10 @@ SDRController::SDRController() {
   load_pcm_file("rxdata.pcm");
 }
 
-SDRController::~SDRController() { stop(); }
+SDRController::~SDRController() {
+  stop();
+  stop_pcm_recording();
+}
 
 std::string SDRController::resolve_pcm_path(const std::string &filepath) {
   if (std::filesystem::exists(filepath)) {
@@ -77,6 +80,13 @@ void SDRController::set_source(SignalSource src) {
     }
   } else if (src == SignalSource::ADALM_Pluto) {
     pcm_player_.pause();
+    {
+      std::lock_guard<std::mutex> lock(config_mutex_);
+      if (config_.loopback) {
+        config_.rx_cfo_correction = false;
+        config_.rx_cfo_hz = 0.0f;
+      }
+    }
     start();
   }
 }
@@ -92,7 +102,8 @@ bool SDRController::load_pcm_file(const std::string &filepath) {
 
     if (resolved.find("rxdata.pcm") != std::string::npos) {
       std::lock_guard<std::mutex> lock(config_mutex_);
-      config_.frequency = 800e6;
+      config_.tx_frequency = 800e6;
+      config_.rx_frequency = 800e6;
       config_.upsample_factor = 10;
       config_.modulation = dsp::ModulationType::QPSK;
       config_.rx_matched_filter = true;
@@ -120,25 +131,40 @@ SDRConfig SDRController::get_config() const {
 }
 
 void SDRController::set_config(const SDRConfig &config) {
-  bool restart_needed = false;
-  bool sync_changed = false;
-  {
-    std::lock_guard<std::mutex> lock(config_mutex_);
-    restart_needed = (config_.loopback != config.loopback) ||
-                     (config_.sdr_mode != config.sdr_mode);
-    sync_changed = (config_.auto_symbol_sync != config.auto_symbol_sync) ||
-                   (config_.strobe_phase != config.strobe_phase);
-    config_ = config;
+  SDRConfig next_cfg = config;
+  if (next_cfg.loopback) {
+    next_cfg.rx_frequency = next_cfg.tx_frequency;
   }
 
-  if (sync_changed && !(current_source_ == SignalSource::PCMFile &&
-                        !pcm_player_.is_playing())) {
+  bool restart_needed = false;
+  bool sync_changed = false;
+  bool cfo_changed = false;
+  bool hw_changed = false;
+  {
+    std::lock_guard<std::mutex> lock(config_mutex_);
+    restart_needed = (config_.loopback != next_cfg.loopback) ||
+                     (config_.sdr_mode != next_cfg.sdr_mode);
+    sync_changed = (config_.auto_symbol_sync != next_cfg.auto_symbol_sync) ||
+                   (config_.strobe_phase != next_cfg.strobe_phase);
+    cfo_changed = (config_.rx_cfo_correction != next_cfg.rx_cfo_correction) ||
+                  (std::abs(config_.rx_cfo_hz - next_cfg.rx_cfo_hz) > 1e-3f);
+    hw_changed = (std::abs(config_.tx_frequency - next_cfg.tx_frequency) > 1.0) ||
+                 (std::abs(config_.rx_frequency - next_cfg.rx_frequency) > 1.0) ||
+                 (std::abs(config_.tx_gain - next_cfg.tx_gain) > 0.05) ||
+                 (std::abs(config_.rx_gain - next_cfg.rx_gain) > 0.05) ||
+                 (std::abs(config_.tx_amplitude - next_cfg.tx_amplitude) > 0.1f);
+    config_ = next_cfg;
+  }
+
+  if ((sync_changed || cfo_changed) &&
+      !(current_source_ == SignalSource::PCMFile &&
+        !pcm_player_.is_playing())) {
     rx_symbols_buffer_.clear();
   }
 
   if (restart_needed && current_source_ == SignalSource::ADALM_Pluto) {
     start();
-  } else {
+  } else if (hw_changed) {
     apply_config_changes();
   }
 }
@@ -147,6 +173,10 @@ void SDRController::set_loopback(bool enabled) {
   SDRConfig cfg = get_config();
   if (cfg.loopback != enabled) {
     cfg.loopback = enabled;
+    if (enabled) {
+      cfg.rx_cfo_correction = false;
+      cfg.rx_cfo_hz = 0.0f;
+    }
     set_config(cfg);
   }
 }
@@ -161,7 +191,8 @@ void SDRController::set_sdr_mode(SDRMode mode) {
 
 void SDRController::set_frequency(double freq_hz) {
   SDRConfig cfg = get_config();
-  cfg.frequency = freq_hz;
+  cfg.tx_frequency = freq_hz;
+  cfg.rx_frequency = freq_hz;
   set_config(cfg);
 }
 
@@ -184,11 +215,13 @@ bool SDRController::start() {
       device_ = std::move(soapy);
       metrics_.is_connected.store(true);
       const char *mode_tag =
-          (cfg.sdr_mode == SDRMode::TxOnly)
-              ? " TX"
-              : ((cfg.sdr_mode == SDRMode::RxOnly)
-                     ? " RX"
-                     : (cfg.loopback ? " Loopback" : " Дуплекс"));
+          (cfg.sdr_mode == SDRMode::Idle)
+              ? " Off"
+              : ((cfg.sdr_mode == SDRMode::TxOnly)
+                     ? " TX"
+                     : ((cfg.sdr_mode == SDRMode::RxOnly)
+                            ? " RX"
+                            : (cfg.loopback ? " Loopback" : " Дуплекс")));
       std::snprintf(metrics_.device_name, sizeof(metrics_.device_name),
                     "ADALM-PLUTO (USB%s)", mode_tag);
       metrics_.last_error[0] = '\0';
@@ -295,7 +328,7 @@ void SDRController::tx_loop() {
       if (rep.size() == 1024) {
         tx_fft_processor_.compute_power_spectrum(rep, latest_tx_freq_axis_,
                                                  latest_tx_power_spectrum_, 1e6,
-                                                 cfg.frequency);
+                                                 cfg.tx_frequency);
       }
     }
 
@@ -338,6 +371,7 @@ void SDRController::rx_loop() {
   std::vector<std::complex<float>> last_active_block;
   fft_accum.reserve(2048);
   sync_accum.reserve(4096);
+  float live_agc_gain = 1.0f;
 
   while (!should_stop_.load()) {
     SDRConfig cfg = get_config();
@@ -370,6 +404,10 @@ void SDRController::rx_loop() {
     } else if (device_) {
       received =
           device_->read_samples(rx_chunk.data(), rx_chunk.size(), &time_ns);
+      if (received <= 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
       continue;
@@ -379,15 +417,40 @@ void SDRController::rx_loop() {
       metrics_.rx_packets++;
       metrics_.rx_samples_total += received;
 
+      if (is_recording_pcm_.load() && !is_paused) {
+        std::lock_guard<std::mutex> rec_lock(record_mutex_);
+        if (record_file_) {
+          std::vector<int16_t> raw_i16(static_cast<size_t>(received) * 2);
+          for (int i = 0; i < received; ++i) {
+            float re = rx_chunk[i].real() * 32768.0f;
+            float im = rx_chunk[i].imag() * 32768.0f;
+            raw_i16[2 * i] = static_cast<int16_t>(std::clamp(re, -32768.0f, 32767.0f));
+            raw_i16[2 * i + 1] = static_cast<int16_t>(std::clamp(im, -32768.0f, 32767.0f));
+          }
+          std::fwrite(raw_i16.data(), sizeof(int16_t), raw_i16.size(), record_file_);
+          recorded_pcm_samples_ += static_cast<uint64_t>(received);
+        }
+      }
+
       std::vector<std::complex<float>> samples(rx_chunk.begin(),
                                                rx_chunk.begin() + received);
 
-      // 1. Нормализация данных при воспроизведении файла
+      // 1. Нормализация данных при воспроизведении файла или AGC для живого эфира
       if (current_source_ == SignalSource::PCMFile) {
         float p99 = pcm_player_.get_percentile_99_5();
         float norm_scale = (p99 > 1e-3f) ? (1.0f / p99) : 1.0f;
         for (auto &s : samples) {
           s *= norm_scale;
+        }
+      } else {
+        float raw_peak = 0.0f;
+        for (const auto &s : samples) {
+          raw_peak = std::max(raw_peak, std::abs(s));
+        }
+        float target_gain = std::clamp(1.0f / std::max(raw_peak, 0.005f), 0.2f, 50.0f);
+        live_agc_gain = 0.8f * live_agc_gain + 0.2f * target_gain;
+        for (auto &s : samples) {
+          s *= live_agc_gain;
         }
       }
 
@@ -559,7 +622,7 @@ void SDRController::rx_loop() {
         std::lock_guard<std::mutex> lock(dsp_mutex_);
         fft_processor_.compute_power_spectrum(fft_accum, latest_freq_axis_,
                                               latest_power_spectrum_, 1e6,
-                                              cfg.frequency);
+                                              cfg.rx_frequency);
 
         waterfall_.add_slice(latest_power_spectrum_, -80.0f, 0.0f);
         fft_accum.clear();
@@ -676,6 +739,38 @@ void SDRController::get_sync_data(std::vector<float> &out_s_curve,
   out_best_tau = latest_best_tau_;
   out_tau_i = latest_tau_i_;
   out_tau_q = latest_tau_q_;
+}
+
+bool SDRController::start_pcm_recording(const std::string &filepath) {
+  stop_pcm_recording();
+  if (filepath.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  std::filesystem::path p(filepath);
+  if (p.has_parent_path()) {
+    std::filesystem::create_directories(p.parent_path(), ec);
+  }
+  std::lock_guard<std::mutex> lock(record_mutex_);
+  record_file_ = std::fopen(filepath.c_str(), "wb");
+  if (!record_file_) {
+    std::snprintf(metrics_.last_error, sizeof(metrics_.last_error),
+                  "Не удалось открыть файл для записи: %s", filepath.c_str());
+    return false;
+  }
+  recorded_pcm_samples_.store(0);
+  is_recording_pcm_.store(true);
+  metrics_.last_error[0] = '\0';
+  return true;
+}
+
+void SDRController::stop_pcm_recording() {
+  is_recording_pcm_.store(false);
+  std::lock_guard<std::mutex> lock(record_mutex_);
+  if (record_file_) {
+    std::fclose(record_file_);
+    record_file_ = nullptr;
+  }
 }
 
 } // namespace sdr

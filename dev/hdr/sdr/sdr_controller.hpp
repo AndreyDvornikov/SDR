@@ -11,6 +11,7 @@
 #include <atomic>
 #include <mutex>
 #include <vector>
+#include <cstdio>
 
 namespace sdr {
 
@@ -33,6 +34,11 @@ public:
     static std::string resolve_pcm_path(const std::string& filepath);
     PCMPlayer& get_pcm_player() { return pcm_player_; }
     const PCMPlayer& get_pcm_player() const { return pcm_player_; }
+
+    bool start_pcm_recording(const std::string& filepath);
+    void stop_pcm_recording();
+    bool is_pcm_recording() const { return is_recording_pcm_.load(); }
+    uint64_t get_recorded_samples_count() const { return recorded_pcm_samples_.load(); }
 
     // Запуск/остановка радиотракта
     bool start();
@@ -106,6 +112,11 @@ private:
 
     // CFO compensation state for RX
     float rx_cfo_phase_{0.0f};
+
+    std::atomic<bool> is_recording_pcm_{false};
+    std::atomic<uint64_t> recorded_pcm_samples_{0};
+    std::mutex record_mutex_;
+    FILE* record_file_{nullptr};
 };
 
 } // namespace sdr

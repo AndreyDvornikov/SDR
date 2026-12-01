@@ -39,6 +39,7 @@ private:
 
     // UI state cache
     char custom_pcm_path_[512];
+    char record_pcm_path_[512];
     char tx_payload_buffer_[256];
 
     // Режим осциллографа: false = Waveform I/Q, true = Глазковая диаграмма

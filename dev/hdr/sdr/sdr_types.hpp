@@ -24,7 +24,8 @@ struct SDRConfig {
     SDRMode sdr_mode = SDRMode::FullDuplex;
 
     // Несущая частота: строго 800 МГц или 850 МГц (как в FREQUENCIES_HZ из main.cpp)
-    double frequency = 800e6;
+    double tx_frequency = 800e6;
+    double rx_frequency = 850e6;
 
     // Аппаратный цифровой loopback (шлейф: 0 = выкл, 1 = вкл)
     bool loopback = false;
