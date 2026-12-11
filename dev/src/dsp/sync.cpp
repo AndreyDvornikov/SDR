@@ -1,7 +1,6 @@
 #include "dsp/sync.hpp"
 #include <algorithm>
 #include <cmath>
-#include <vector>
 
 namespace sdr::dsp {
 using Complex = std::complex<float>;
@@ -82,5 +81,4 @@ std::vector<Complex> strobe_symbols(const std::vector<Complex> &samples,
 
   return symbols;
 }
-
 } // namespace sdr::dsp

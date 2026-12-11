@@ -48,6 +48,13 @@ bool SoapySDRBackend::open(const SDRConfig& config) {
     }
 
     tx_amplitude_ = config.tx_amplitude;
+    constexpr double SAMPLE_RATE = 1e6;
+    SoapySDRDevice_setSampleRate(sdr_, SOAPY_SDR_TX, 0, SAMPLE_RATE);
+    SoapySDRDevice_setSampleRate(sdr_, SOAPY_SDR_RX, 0, SAMPLE_RATE);
+    last_tx_frequency_ = -1.0;
+    last_rx_frequency_ = -1.0;
+    last_tx_gain_ = -999.0;
+    last_rx_gain_ = -999.0;
     update_config(config);
     return true;
 }
@@ -65,17 +72,26 @@ void SoapySDRBackend::update_config(const SDRConfig& config) {
 
     tx_amplitude_ = config.tx_amplitude;
     const size_t ch = 0;
-    constexpr double SAMPLE_RATE = 1e6; // Фиксировано 1 MSps (Лаб. 8)
 
-    // Настройка TX тракта
-    SoapySDRDevice_setSampleRate(sdr_, SOAPY_SDR_TX, ch, SAMPLE_RATE);
-    SoapySDRDevice_setFrequency(sdr_, SOAPY_SDR_TX, ch, config.frequency, nullptr);
-    SoapySDRDevice_setGain(sdr_, SOAPY_SDR_TX, ch, config.tx_gain);
+    if (std::abs(config.tx_frequency - last_tx_frequency_) > 1.0) {
+        SoapySDRDevice_setFrequency(sdr_, SOAPY_SDR_TX, ch, config.tx_frequency, nullptr);
+        last_tx_frequency_ = config.tx_frequency;
+    }
 
-    // Настройка RX тракта
-    SoapySDRDevice_setSampleRate(sdr_, SOAPY_SDR_RX, ch, SAMPLE_RATE);
-    SoapySDRDevice_setFrequency(sdr_, SOAPY_SDR_RX, ch, config.frequency, nullptr);
-    SoapySDRDevice_setGain(sdr_, SOAPY_SDR_RX, ch, config.rx_gain);
+    if (std::abs(config.rx_frequency - last_rx_frequency_) > 1.0) {
+        SoapySDRDevice_setFrequency(sdr_, SOAPY_SDR_RX, ch, config.rx_frequency, nullptr);
+        last_rx_frequency_ = config.rx_frequency;
+    }
+
+    if (std::abs(config.tx_gain - last_tx_gain_) > 0.05) {
+        SoapySDRDevice_setGain(sdr_, SOAPY_SDR_TX, ch, config.tx_gain);
+        last_tx_gain_ = config.tx_gain;
+    }
+
+    if (std::abs(config.rx_gain - last_rx_gain_) > 0.05) {
+        SoapySDRDevice_setGain(sdr_, SOAPY_SDR_RX, ch, config.rx_gain);
+        last_rx_gain_ = config.rx_gain;
+    }
 }
 
 bool SoapySDRBackend::start_stream(SDRMode mode) {
