@@ -93,25 +93,25 @@ flowchart LR
 Вкладка **"Радиоканал"** - радар I/Q созвездия, осциллограф / глазковая диаграмма и оперативное управление трактом:
 
 <p align="center">
-  <img src="dev/Figure_gui_channel.png" alt="Вкладка Радиоканал: созвездие и осциллограф I/Q" width="900" />
+  <img src="images/Figure_gui_channel.png" alt="Вкладка Радиоканал: созвездие и осциллограф I/Q" width="900" />
 </p>
 
 Вкладка **"Сравнение TX / RX"** - эталонные символы и сигнал передатчика против принятого потока:
 
 <p align="center">
-  <img src="dev/Figure_gui_compare.png" alt="Вкладка Сравнение TX и RX" width="900" />
+  <img src="images/Figure_gui_compare.png" alt="Вкладка Сравнение TX и RX" width="900" />
 </p>
 
 Вкладка **"Спектр & Водопад"** - БПФ-спектр на 1024 точки и 2D-спектрограмма:
 
 <p align="center">
-  <img src="dev/Figure_gui_waterfall.png" alt="Вкладка Спектр и Водопад" width="900" />
+  <img src="images/Figure_gui_waterfall.png" alt="Вкладка Спектр и Водопад" width="900" />
 </p>
 
 Вкладка **"Настройки SDR"** - параметры радиоканала, модуляция и диспетчер PCM-файлов:
 
 <p align="center">
-  <img src="dev/Figure_gui_settings.png" alt="Вкладка Настройки SDR и файлы" width="900" />
+  <img src="images/Figure_gui_settings.png" alt="Вкладка Настройки SDR и файлы" width="900" />
 </p>
 
 ### Ранние графики (CLI / Python)
@@ -119,13 +119,13 @@ flowchart LR
 На графике ниже сверху показан подготовленный TX-буфер, снизу - сигнал, записанный на приёме. В видимом участке RX заметен приход тестового сигнала.
 
 <p align="center">
-  <img src="dev/Figure_1.png" alt="Сравнение переданного и принятого I/Q-сигнала" width="900" />
+  <img src="images/Figure_1.png" alt="Сравнение переданного и принятого I/Q-сигнала" width="900" />
 </p>
 
 На втором графике показан увеличенный участок принятого I/Q-сигнала.
 
 <p align="center">
-  <img src="dev/Figure_2.png" alt="Увеличенный участок принятого I/Q-сигнала" width="900" />
+  <img src="images/Figure_2.png" alt="Увеличенный участок принятого I/Q-сигнала" width="900" />
 </p>
 
 ## Лабораторные работы
@@ -153,11 +153,11 @@ Flowgraph приёмника включает настройку частоты 
 сохранённых файлов отсутствует.
 
 <p align="center">
-  <img src="dev/GnuRadio1.jpg" alt="GNU Radio: waterfall и спектр принятого сигнала" width="900" />
+  <img src="images/GnuRadio1.jpg" alt="GNU Radio: waterfall и спектр принятого сигнала" width="900" />
 </p>
 
 <p align="center">
-  <img src="dev/GnuRadio2.jpg" alt="GNU Radio: временная и частотная области принятого сигнала" width="900" />
+  <img src="images/GnuRadio2.jpg" alt="GNU Radio: временная и частотная области принятого сигнала" width="900" />
 </p>
 
 ## Структура
